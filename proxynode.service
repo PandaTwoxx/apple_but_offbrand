@@ -8,7 +8,7 @@ User=nodejs
 # Set the environment variable for Node.js production mode
 Environment=NODE_ENV=production
 # Replace with the actual path to your project directory
-WorkingDirectory=/opt/offbrand-apple-proxy
+WorkingDirectory=/opt/apple_but_offbrand
 # Command to start the application (requires 'npm install' first)
 ExecStart=/usr/bin/npm run launch
 # Restart the service if it fails
