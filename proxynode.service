@@ -8,7 +8,7 @@ User=ec2-user
 # Replace with the actual path to your project directory
 WorkingDirectory=/opt/apple_but_offbrand
 # Command to start the application (requires 'npm install' first)
-ExecStart=/usr/bin/node server.js
+ExecStart=/usr/bin/node main.js > log.txt
 # Restart the service if it fails
 Restart=always
 # Use stdout and stderr for logging (will be managed by journalctl)
