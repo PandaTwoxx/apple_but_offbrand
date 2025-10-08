@@ -4,9 +4,7 @@ After=network.target
 
 [Service]
 # Replace 'youruser' with a non-root user (e.g., nodejs or www-data)
-User=nodejs
-# Set the environment variable for Node.js production mode
-Environment=NODE_ENV=production
+User=nodeproxy
 # Replace with the actual path to your project directory
 WorkingDirectory=/opt/apple_but_offbrand
 # Command to start the application (requires 'npm install' first)
