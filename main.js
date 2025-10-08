@@ -13,6 +13,10 @@ const PORT = 3000;
 const STATIC_DIR = path.join(__dirname, 'static');
 const TARGET_DOMAIN = 'www.apple.com'; // Note: No protocol here
 
+// --- PRODUCTION CHECK ---
+// Determine if we are running in development mode (watcher enabled)
+const IS_DEV_MODE = !process.argv.includes('--production') && process.env.NODE_ENV !== 'production';
+
 // WebSocket setup variables
 let sockets = [];
 let wss = null;
@@ -28,14 +32,24 @@ function broadcastReload() {
 
 // --- Hot Reload / File Watcher Setup ---
 function setupWatcher() {
-    // Watch the static directory for changes
-    fsWatch.watch(STATIC_DIR, { recursive: true }, (eventType, filename) => {
-        if (filename) {
-            console.log(`\n[Watcher] File change detected (${eventType}): ${filename}. Broadcasting reload signal.`);
-            broadcastReload(); // Broadcast the signal
-        }
-    });
-    console.log(`[Watcher] Watching static directory for file changes...`);
+    if (!IS_DEV_MODE) {
+        console.log('[Watcher] Disabled in production mode.');
+        return;
+    }
+
+    try {
+        // Watch the static directory for changes (removed recursive option due to platform issues)
+        fsWatch.watch(STATIC_DIR, { encoding: 'utf8' }, (eventType, filename) => {
+            if (filename) {
+                console.log(`\n[Watcher] File change detected (${eventType}): ${filename}. Broadcasting reload signal.`);
+                broadcastReload(); // Broadcast the signal
+            }
+        });
+        console.log(`[Watcher] Watching static directory for file changes...`);
+    } catch (error) {
+        // Handle platform error if watching fails
+        console.warn(`Warning: Could not set up file watcher:`, error.message);
+    }
 }
 
 // --- Startup Check ---
@@ -43,7 +57,7 @@ function setupWatcher() {
 fs.mkdir(STATIC_DIR, { recursive: true })
   .then(() => {
       console.log(`Static directory created at: ${STATIC_DIR}`);
-      setupWatcher(); // Setup watcher once directory is confirmed
+      setupWatcher(); // Setup watcher conditionally
   })
   .catch(err => console.error('Warning: Could not create static directory:', err));
 
@@ -109,26 +123,28 @@ app.use(async (req, res) => {
             // Read the HTML content
             let htmlContent = await fs.readFile(staticFilePath, 'utf8');
 
-            // --- Hot Reload Script Injection ---
-            const reloadScript = `
-                <script>
-                    // Connect to WebSocket server running on the same host/port
-                    const socket = new WebSocket('ws://' + window.location.host);
-                    socket.onmessage = (event) => {
-                        if (event.data === 'reload') {
-                            console.log('[HMR] File changed. Reloading page...');
-                            window.location.reload();
-                        }
-                    };
-                    socket.onclose = () => console.log('[HMR] Server disconnected.');
-                    socket.onerror = (e) => console.error('[HMR] WebSocket error:', e);
-                </script>`;
+            // --- Hot Reload Script Injection (Conditional) ---
+            if (IS_DEV_MODE) {
+                const reloadScript = `
+                    <script>
+                        // Connect to WebSocket server running on the same host/port
+                        const socket = new WebSocket('ws://' + window.location.host);
+                        socket.onmessage = (event) => {
+                            if (event.data === 'reload') {
+                                console.log('[HMR] File changed. Reloading page...');
+                                window.location.reload();
+                            }
+                        };
+                        socket.onclose = () => console.log('[HMR] Server disconnected.');
+                        socket.onerror = (e) => console.error('[HMR] WebSocket error:', e);
+                    </script>`;
 
-            // Inject the script before the closing </body> tag or append it
-            if (htmlContent.includes('</body>')) {
-                htmlContent = htmlContent.replace('</body>', `${reloadScript}</body>`);
-            } else {
-                htmlContent += reloadScript;
+                // Inject the script before the closing </body> tag or append it
+                if (htmlContent.includes('</body>')) {
+                    htmlContent = htmlContent.replace('</body>', `${reloadScript}</body>`);
+                } else {
+                    htmlContent += reloadScript;
+                }
             }
 
             res.writeHead(200, { 'Content-Type': 'text/html', 'Content-Length': Buffer.byteLength(htmlContent) });
@@ -260,13 +276,15 @@ const server = app.listen(PORT, () => {
     console.log(`- Try http://localhost:${PORT}/file.txt (looks for static/file.txt)`);
     console.log(`- Try http://localhost:${PORT}/ (proxies to apple.com)`);
 
-    // WebSocket Server Initialization
-    wss = new ws.WebSocketServer({ server });
-    wss.on('connection', (socket) => {
-        sockets.push(socket);
-        socket.on('close', () => {
-            sockets = sockets.filter(s => s !== socket);
+    // WebSocket Server Initialization (Conditional)
+    if (IS_DEV_MODE) {
+        wss = new ws.WebSocketServer({ server });
+        wss.on('connection', (socket) => {
+            sockets.push(socket);
+            socket.on('close', () => {
+                sockets = sockets.filter(s => s !== socket);
+            });
         });
-    });
-    console.log(`[HMR] WebSocket server listening on port ${PORT}.`);
+        console.log(`[HMR] WebSocket server listening on port ${PORT}.`);
+    }
 });
