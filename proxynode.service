@@ -1,0 +1,22 @@
+[Unit]
+Description=Offbrand Apple Proxy Server (Node.js)
+After=network.target
+
+[Service]
+# Replace 'youruser' with a non-root user (e.g., nodejs or www-data)
+User=nodejs
+# Set the environment variable for Node.js production mode
+Environment=NODE_ENV=production
+# Replace with the actual path to your project directory
+WorkingDirectory=/opt/offbrand-apple-proxy
+# Command to start the application (requires 'npm install' first)
+ExecStart=/usr/bin/npm run launch
+# Restart the service if it fails
+Restart=always
+# Use stdout and stderr for logging (will be managed by journalctl)
+StandardOutput=syslog
+StandardError=syslog
+SyslogIdentifier=offbrand-proxy
+
+[Install]
+WantedBy=multi-user.target

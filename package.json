@@ -1,0 +1,16 @@
+{
+  "name": "offbrand-apple-proxy",
+  "version": "1.0.0",
+  "description": "A Node.js proxy that serves local files or fetches content from apple.com.",
+  "main": "server.js",
+  "scripts": {
+    "launch": "npm i && node server.js"
+  },
+  "dependencies": {
+    "express": "^5.1.0",
+    "node": "^24.9.0",
+    "ws": "^8.18.3"
+  },
+  "author": "",
+  "license": "ISC"
+}

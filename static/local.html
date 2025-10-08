@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Local Static Content</title>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            margin: 0;
+            padding: 40px;
+            background-color: #f0f4f8;
+            color: #1e3a5f;
+            text-align: center;
+        }
+        .container {
+            max-width: 600px;
+            margin: 0 auto;
+            background: white;
+            padding: 30px;
+            border-radius: 12px;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+        }
+        h1 {
+            color: #3b82f6;
+            margin-bottom: 10px;
+        }
+        p {
+            font-size: 1.1em;
+            line-height: 1.6;
+        }
+        code {
+            background-color: #e0f2fe;
+            padding: 2px 6px;
+            border-radius: 4px;
+            color: #1d4ed8;
+            font-weight: bold;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>Success! This is Local Content. yeet</h1>
+        <p>This page was served directly from the <code>static/local.html</code> file by the Node.js server.</p>
+        <p>The server checked the local directory first and found this file.</p>
+        <p>Now, try visiting <code>http://localhost:3000/mac</code> to see the proxy in action!</p>
+    </div>
+</body>
+</html>
