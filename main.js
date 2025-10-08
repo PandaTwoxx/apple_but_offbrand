@@ -11,7 +11,7 @@ const ws = require('ws'); // New: Import WebSocket library
 const app = express();
 const PORT = 3000;
 const STATIC_DIR = path.join(__dirname, 'static');
-const TARGET_DOMAIN = 'www.apple.com'; // Note: No protocol here
+const TARGET_DOMAIN = 'www.crazygames.com'; // Note: No protocol here
 
 // --- PRODUCTION CHECK ---
 // Determine if we are running in development mode (watcher enabled)
