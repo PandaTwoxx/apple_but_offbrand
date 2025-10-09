@@ -13,7 +13,7 @@ const PORT = 3000;
 const STATIC_DIR = path.join(__dirname, 'static');
 
 // --- Configuration ---
-const ROOT_TARGET_DOMAIN = '1v1.lol'; 
+const ROOT_TARGET_DOMAIN = 'crazygames.com'; 
 const DEFAULT_SUBDOMAIN = 'www';
 
 // Define the subdomains to handle and their path prefix mapping (e.g., /_store_/ -> store.apple.com)
