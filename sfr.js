@@ -23,6 +23,7 @@ const SUBDOMAIN_MAP = {
     'support': 'support',
     'imgs': 'imgs',
     'developer': 'developer',
+    'builds': 'builds',
     // Add more subdomains here if needed (e.g., 'developer': 'developer')
 };
 // ---------------------
