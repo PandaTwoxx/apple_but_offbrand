@@ -227,11 +227,19 @@ app.use(async (req, res) => {
                 });
 
                 proxyRes.on('end', () => {
-                    // Remove the CSP meta tag from the HTML body (case-insensitive regex)
-                    const cleanedBody = rawBody.replace(
+                    
+                    // 1. Remove the CSP meta tag from the HTML body (case-insensitive regex)
+                    let cleanedBody = rawBody.replace(
                         /<meta[^>]*http-equiv=["']Content-Security-Policy["'][^>]*>/gi,
                         ''
                     );
+                    
+                    // 2. --- URL Rewriting: Replace all instances of the target domain with '/' ---
+                    // This regex matches "https://www.apple.com", "http://www.apple.com", or "//www.apple.com"
+                    const domainRegex = new RegExp(`(https?:\\/\\/|\\/\\/)${TARGET_DOMAIN.replace(/\./g, '\\.')}`, 'gi');
+                    
+                    cleanedBody = cleanedBody.replace(domainRegex, '/');
+                    // --------------------------------------------------------------------------
                     
                     // Set the response headers (cleaned) and write the modified body
                     // We must update Content-Length since the body size has changed
