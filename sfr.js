@@ -234,10 +234,11 @@ app.use(async (req, res) => {
                         ''
                     );
                     
-                    // 2. --- URL Rewriting: Replace all instances of the target domain with '/' ---
-                    // This regex matches "https://www.apple.com", "http://www.apple.com", or "//www.apple.com"
-                    const domainRegex = new RegExp(`(https?:\\/\\/|\\/\\/)${TARGET_DOMAIN.replace(/\./g, '\\.')}`, 'gi');
+                    // 2. --- URL Rewriting: Replace all instances of the domain + trailing slash with a single '/' ---
+                    // This regex matches "https://www.apple.com/", "http://www.apple.com/", or "//www.apple.com/"
+                    const domainRegex = new RegExp(`(https?:\\/\\/|\\/\\/)${TARGET_DOMAIN.replace(/\./g, '\\.')}\\/`, 'gi');
                     
+                    // Replace the domain (including its trailing slash) with a single forward slash
                     cleanedBody = cleanedBody.replace(domainRegex, '/');
                     // --------------------------------------------------------------------------
                     
