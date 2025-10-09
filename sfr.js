@@ -11,7 +11,19 @@ const ws = require('ws'); // New: Import WebSocket library
 const app = express();
 const PORT = 3000;
 const STATIC_DIR = path.join(__dirname, 'static');
-const TARGET_DOMAIN = 'www.apple.com'; // Note: No protocol here
+
+// --- Configuration ---
+const ROOT_TARGET_DOMAIN = 'apple.com'; 
+const DEFAULT_SUBDOMAIN = 'www';
+
+// Define the subdomains to handle and their path prefix mapping (e.g., /_store_/ -> store.apple.com)
+const SUBDOMAIN_MAP = {
+    'www': 'www',
+    'store': 'store',
+    'support': 'support',
+    // Add more subdomains here if needed (e.g., 'developer': 'developer')
+};
+// ---------------------
 
 // --- PRODUCTION CHECK ---
 // Determine if we are running in development mode (watcher enabled)
@@ -38,8 +50,7 @@ function setupWatcher() {
     }
 
     try {
-        // Watch the static directory for changes. The 'recursive: true' option was removed
-        // because it caused the ERR_FEATURE_UNAVAILABLE_ON_PLATFORM crash on this system.
+        // Watch the static directory for changes. 
         fsWatch.watch(STATIC_DIR, { encoding: 'utf8' }, (eventType, filename) => {
             if (filename) {
                 console.log(`\n[Watcher] File change detected (${eventType}): ${filename}. Broadcasting reload signal.`);
@@ -91,19 +102,45 @@ app.use(async (req, res) => {
     // Get client and server IP addresses
     const clientIp = req.ip || req.connection.remoteAddress;
     const localServerIp = req.socket.localAddress;
+    
+    // The original path requested by the client (used for local file lookup)
+    const originalRequestPath = req.path;
 
-    // Clean the request path for file lookup
-    let requestPath = req.path;
+    // --- Subdomain Path Routing Logic ---
+    let targetSubdomain = DEFAULT_SUBDOMAIN;
+    let targetPathForProxy = originalRequestPath; // Default: use the full path
+
+    // Check for the pattern /_subdomain_/ at the start of the path
+    // E.g., /_store_/iphone -> match[1]='store', match[2]='/iphone'
+    // E.g., /_www_/ -> match[1]='www', match[2]='/'
+    const subdomainMatch = originalRequestPath.match(/^\/_(.+?)_(\/.*|$)/i);
+    
+    if (subdomainMatch) {
+        const requestedPrefix = subdomainMatch[1].toLowerCase(); 
+        const remainingPath = subdomainMatch[2]; 
+
+        if (SUBDOMAIN_MAP[requestedPrefix]) {
+            targetSubdomain = SUBDOMAIN_MAP[requestedPrefix];
+            targetPathForProxy = remainingPath || '/'; // Use the path after the prefix
+        }
+        // If it's an unrecognized prefix, we let it fall through and treat the full path
+        // as a local file request (which is the desired behavior for unknown paths).
+    }
+
+    const effectiveTargetDomain = `${targetSubdomain}.${ROOT_TARGET_DOMAIN}`;
+    // End Subdomain Logic
+    
+    // Clean the original request path for local file lookup (no change from previous versions)
     let staticFilePath = null;
 
-    // Determine the expected static file path based on the URL
-    if (requestPath === '/') {
+    if (originalRequestPath === '/') {
+        // If the path is root, assume index.html
         staticFilePath = path.join(STATIC_DIR, 'index.html');
     } else {
-        // Remove leading slash. Example: /styles/main.css -> styles/main.css
-        let cleanPath = requestPath.substring(1);
+        // Remove leading slash.
+        let cleanPath = originalRequestPath.substring(1);
         
-        // If the path has no extension, assume it's an .html file (for clean URLs like /local)
+        // If the path has no extension, assume it's an .html file
         if (!path.extname(cleanPath) && cleanPath.indexOf('.') === -1) {
             cleanPath += '.html';
         }
@@ -116,15 +153,14 @@ app.use(async (req, res) => {
         // Use fs.promises.access to check if the file exists (F_OK)
         await fs.access(staticFilePath, fs.constants.F_OK);
 
-        // If no error is thrown, the file exists
+        // If no error is thrown, the file exists (serving static content...)
         
         const fileExt = path.extname(staticFilePath).toLowerCase();
         
         if (fileExt === '.html') {
-            // Read the HTML content
+            // ... (HTML serving logic, including HMR injection) ...
             let htmlContent = await fs.readFile(staticFilePath, 'utf8');
 
-            // --- Hot Reload Script Injection (Conditional) ---
             if (IS_DEV_MODE) {
                 const reloadScript = `
                     <script>
@@ -139,8 +175,6 @@ app.use(async (req, res) => {
                         socket.onclose = () => console.log('[HMR] Server disconnected.');
                         socket.onerror = (e) => console.error('[HMR] WebSocket error:', e);
                     </script>`;
-
-                // Inject the script before the closing </body> tag or append it
                 if (htmlContent.includes('</body>')) {
                     htmlContent = htmlContent.replace('</body>', `${reloadScript}</body>`);
                 } else {
@@ -167,38 +201,36 @@ app.use(async (req, res) => {
         }
 
     } catch (error) {
-        // File does not exist locally (ENOENT) or other file system error
+        // File does not exist locally (ENOENT). Proceed to proxy.
         if (error.code !== 'ENOENT') {
             console.error('FS Error during static file check:', error);
         }
 
-        // 2. PROXY TO TARGET DOMAIN (apple.com)
-        const targetUrlPath = req.originalUrl;
-        
+        // 2. PROXY TO TARGET DOMAIN (e.g., store.apple.com)
+        const targetUrlPath = targetPathForProxy; // Use the path *without* the /_prefix_/
+
         // Prepare headers: Forward necessary client headers, but clean up connection-specific headers
         const proxyHeaders = {
             ...req.headers,
-            'Host': TARGET_DOMAIN, 
+            // The upstream Host header must match the effective target domain (e.g., 'store.apple.com')
+            'Host': effectiveTargetDomain, 
             'User-Agent': req.headers['user-agent'] || 'NodeProxy/1.0',
         };
 
         // Remove connection-specific headers that confuse the proxy target
         delete proxyHeaders['connection'];
         delete proxyHeaders['keep-alive'];
-        // Remove compression headers, as we need to modify the HTML body later
         delete proxyHeaders['accept-encoding']; 
 
-
         const options = {
-            hostname: TARGET_DOMAIN,
+            hostname: effectiveTargetDomain, // Use the effective target domain for the connection
             port: 443, // Target uses HTTPS
             path: targetUrlPath,
             method: req.method,
             headers: proxyHeaders, // Use cleaned headers
         };
         
-        // Server address is the target domain for proxy requests
-        const serverAddr = TARGET_DOMAIN; 
+        const serverAddr = effectiveTargetDomain; 
 
         const proxyReq = https.request(options, (proxyRes) => {
             
@@ -206,20 +238,16 @@ app.use(async (req, res) => {
             const headers = proxyRes.headers;
             const status = proxyRes.statusCode;
             
-            // 1. Critical fix for decoding failures: Remove the encoding header
+            // 1. Remove problematic headers
             delete headers['content-encoding']; 
-
-            // 2. Fix for CSP issues
             delete headers['content-security-policy'];
             delete headers['content-security-policy-report-only'];
 
-            // 3. Check if the content is HTML that needs body modification
+            // 2. Check if the content is HTML that needs body modification
             const isHtml = headers['content-type'] && headers['content-type'].includes('text/html');
 
             if (isHtml) {
-                // Buffer the entire response body
                 let rawBody = '';
-                // Ensure data is treated as text for replacement (assuming UTF-8)
                 proxyRes.setEncoding('utf8'); 
 
                 proxyRes.on('data', (chunk) => {
@@ -228,29 +256,35 @@ app.use(async (req, res) => {
 
                 proxyRes.on('end', () => {
                     
-                    // 1. Remove the CSP meta tag from the HTML body (case-insensitive regex)
+                    // a. Remove the CSP meta tag from the HTML body
                     let cleanedBody = rawBody.replace(
                         /<meta[^>]*http-equiv=["']Content-Security-Policy["'][^>]*>/gi,
                         ''
                     );
                     
-                    // 2. --- URL Rewriting: Replace all instances of the domain + trailing slash with a single '/' ---
-                    // This regex matches "https://www.apple.com/", "http://www.apple.com/", or "//www.apple.com/"
-                    const domainRegex = new RegExp(`(https?:\\/\\/|\\/\\/)${TARGET_DOMAIN.replace(/\./g, '\\.')}\\/`, 'gi');
-                    
-                    // Replace the domain (including its trailing slash) with a single forward slash
-                    cleanedBody = cleanedBody.replace(domainRegex, '/');
+                    // b. --- URL Rewriting: Replace all known full domain URLs with their /_prefix_/ route ---
+                    for (const prefix in SUBDOMAIN_MAP) {
+                        const subdomain = SUBDOMAIN_MAP[prefix];
+                        const fullDomain = `${subdomain}.${ROOT_TARGET_DOMAIN}`;
+                        
+                        // Regex to match protocol + full domain + trailing slash (e.g., (https://|//)store.apple.com/)
+                        const domainRegex = new RegExp(`(https?:\\/\\/|\\/\\/)${fullDomain.replace(/\./g, '\\.')}\\/`, 'gi');
+                        
+                        // Replacement: /_prefix_/ (e.g., /_store_/)
+                        const replacement = `/_${prefix}_/`;
+                        
+                        cleanedBody = cleanedBody.replace(domainRegex, replacement);
+                    }
                     // --------------------------------------------------------------------------
-                    
+
                     // Set the response headers (cleaned) and write the modified body
-                    // We must update Content-Length since the body size has changed
                     headers['content-length'] = Buffer.byteLength(cleanedBody);
                     res.writeHead(status, headers);
                     res.end(cleanedBody);
                     logRequest('PROXY', status, clientIp, serverAddr, req.originalUrl);
                 });
             } else {
-                // For non-HTML content (CSS, JS, images, etc.), just forward headers and pipe data
+                // For non-HTML content, just forward headers and pipe data
                 res.writeHead(status, headers);
                 proxyRes.pipe(res, { end: true });
                 logRequest('PROXY', status, clientIp, serverAddr, req.originalUrl);
@@ -259,20 +293,18 @@ app.use(async (req, res) => {
 
         // Handle proxy request errors (e.g., connection issues)
         proxyReq.on('error', (e) => {
-            console.error(`Problem with proxy request: ${e.message}`);
-            // Only send error response if headers haven't already been sent
+            console.error(`Problem with proxy request to ${effectiveTargetDomain}: ${e.message}`);
             if (!res.headersSent) {
-                res.status(500).send(`Error connecting to ${TARGET_DOMAIN}: ${e.message}`);
+                res.status(500).send(`Error connecting to ${effectiveTargetDomain}: ${e.message}`);
                 logRequest('PROXY', 500, clientIp, serverAddr, req.originalUrl, `(Error: ${e.message})`);
             }
         });
 
-        // Only pipe the body for methods that expect one (POST/PUT/PATCH)
+        // Pipe request body if applicable
         const methodsWithBody = ['POST', 'PUT', 'PATCH'];
         if (methodsWithBody.includes(req.method.toUpperCase())) {
             req.pipe(proxyReq, { end: true });
         } else {
-            // For GET, HEAD, DELETE, etc., just end the request to send the headers immediately
             proxyReq.end();
         }
     }
@@ -281,10 +313,12 @@ app.use(async (req, res) => {
 // Start the server
 const server = app.listen(PORT, () => {
     console.log(`Server is running on http://localhost:${PORT}`);
+    console.log(`\n--- Proxy Routes ---`);
+    console.log(`- Base (www): http://localhost:${PORT}/ (Proxies to www.${ROOT_TARGET_DOMAIN})`);
+    console.log(`- Store: http://localhost:${PORT}/_store_/ (Proxies to store.${ROOT_TARGET_DOMAIN})`);
+    console.log(`- Support: http://localhost:${PORT}/_support_/ (Proxies to support.${ROOT_TARGET_DOMAIN})`);
+    console.log(`--------------------`);
     console.log(`\nTo test local content, make sure files exist in the 'static/' folder.`);
-    console.log(`- Try http://localhost:${PORT}/local (looks for static/local.html)`);
-    console.log(`- Try http://localhost:${PORT}/file.txt (looks for static/file.txt)`);
-    console.log(`- Try http://localhost:${PORT}/ (proxies to apple.com)`);
 
     // WebSocket Server Initialization (Conditional)
     if (IS_DEV_MODE) {
