@@ -11,7 +11,7 @@ const ws = require('ws'); // New: Import WebSocket library
 const app = express();
 const PORT = 3000;
 const STATIC_DIR = path.join(__dirname, 'static');
-const TARGET_DOMAIN = 'www.crazygames.com'; // Note: No protocol here
+const TARGET_DOMAIN = 'www.apple.com'; // Note: No protocol here
 
 // --- PRODUCTION CHECK ---
 // Determine if we are running in development mode (watcher enabled)
@@ -38,8 +38,8 @@ function setupWatcher() {
     }
 
     try {
-        // Watch the static directory for changes (removed recursive option due to platform issues)
-        fsWatch.watch(STATIC_DIR, { encoding: 'utf8' }, (eventType, filename) => {
+        // Watch the static directory for changes (Restoring recursive: true as requested)
+        fsWatch.watch(STATIC_DIR, { encoding: 'utf8', recursive: true }, (eventType, filename) => {
             if (filename) {
                 console.log(`\n[Watcher] File change detected (${eventType}): ${filename}. Broadcasting reload signal.`);
                 broadcastReload(); // Broadcast the signal
@@ -47,7 +47,7 @@ function setupWatcher() {
         });
         console.log(`[Watcher] Watching static directory for file changes...`);
     } catch (error) {
-        // Handle platform error if watching fails
+        // Handle platform error if watching fails. This often happens with 'recursive: true'.
         console.warn(`Warning: Could not set up file watcher:`, error.message);
     }
 }
