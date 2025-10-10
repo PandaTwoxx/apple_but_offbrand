@@ -13,8 +13,8 @@ const PORT = 3000;
 const STATIC_DIR = path.join(__dirname, 'static');
 
 // --- Configuration ---
-const ROOT_TARGET_DOMAIN = 'crazygames.com'; 
-const DEFAULT_SUBDOMAIN = 'www';
+const ROOT_TARGET_DOMAIN = 'github.io'; 
+const DEFAULT_SUBDOMAIN = 'geometry-lessons';
 
 // Define the subdomains to handle and their path prefix mapping (e.g., /_store_/ -> store.apple.com)
 const SUBDOMAIN_MAP = {
