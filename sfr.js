@@ -170,17 +170,18 @@ function rewriteUrlsInContent(content, rootDomain, subdomainMap, defaultSubdomai
 }
 
 
-// Handle CORS preflight requests
-app.options('/*', (req, res) => {
-    res.header('Access-Control-Allow-Origin', '*');
-    res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-    res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
-    res.header('Access-Control-Allow-Credentials', 'true');
-    res.status(200).end();
-});
-
 // Middleware to handle all incoming requests
 app.use(async (req, res) => {
+    // Handle CORS preflight requests
+    if (req.method === 'OPTIONS') {
+        res.header('Access-Control-Allow-Origin', '*');
+        res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+        res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
+        res.header('Access-Control-Allow-Credentials', 'true');
+        res.status(200).end();
+        return;
+    }
+    
     // Get client and server IP addresses
     const clientIp = req.ip || req.connection.remoteAddress;
     const localServerIp = req.socket.localAddress;
