@@ -43,182 +43,270 @@ function broadcastReload() {
             socket.send('reload');
         }
     });
-    console.log('[WATCHER] Broadcasted reload signal.');
 }
 
-// --- Helper: Simple Request Logger (Required for the middleware) ---
-const logRequest = (type, status, ip, server, url, message) => {
-    // Basic log format for visibility
-    console.log(`[${type}] ${status} ${ip} -> ${server} ${url} - ${message}`);
-};
-
-// --- Helper: Get Client IP (for logging) ---
-const getClientIp = (req) => {
-    return req.headers['x-forwarded-for']?.split(',').shift() ||
-        req.socket?.remoteAddress ||
-        'unknown';
-};
-const getServerAddr = (req) => req.hostname || 'localhost';
-
-// --- File Watcher (Development Only) ---
-if (IS_DEV_MODE) {
-    fsWatch.watch(STATIC_DIR, { recursive: true }, (eventType, filename) => {
-        console.log(`[WATCHER] File change detected (${eventType}): ${filename}`);
-        // Debounce reload signal slightly to handle rapid save operations
-        setTimeout(broadcastReload, 100);
-    });
-    console.log(`[WATCHER] Watching static folder: ${STATIC_DIR}`);
-}
-
-// --- Proxy Middleware ---
-app.use(async (req, res, next) => {
-    const clientIp = getClientIp(req);
-    const serverAddr = getServerAddr(req);
-
-    // 1. Local Static File Check
-    const localPath = path.join(STATIC_DIR, req.url.split('?')[0]);
-    let effectiveTargetDomain = '';
-    let isProxied = true;
-    const targetProtocol = https;
-    let targetPort = 443;
-    let targetDomain = DEFAULT_SUBDOMAIN; // Default for subdomain mapping
+// --- Hot Reload / File Watcher Setup ---
+function setupWatcher() {
+    if (!IS_DEV_MODE) {
+        console.log('[Watcher] Disabled in production mode.');
+        return;
+    }
 
     try {
-        const stat = await fs.stat(localPath);
-        if (stat.isFile()) {
-            res.sendFile(localPath);
-            isProxied = false;
-            logRequest('STATIC', 200, clientIp, serverAddr, req.originalUrl, localPath);
-            return;
-        }
-    } catch (e) {
-        // File not found, continue to proxy logic
-    }
-
-    // 2. Determine target domain based on path prefix (or default)
-    const match = req.originalUrl.match(/^\/_(.+?)_\//);
-    if (match) {
-        targetDomain = match[1];
-        if (!SUBDOMAIN_MAP[targetDomain]) {
-            targetDomain = DEFAULT_SUBDOMAIN; // Fall back to default
-        }
-        // Strip the prefix for the proxy request
-        req.url = req.originalUrl.replace(new RegExp(`^/_${match[1]}_/`), '/');
-    }
-
-    // Resolve the final target domain
-    effectiveTargetDomain = `${SUBDOMAIN_MAP[targetDomain]}.${ROOT_TARGET_DOMAIN}`;
-
-
-    // --- PROXY LOGIC ---
-    if (isProxied) {
-        let proxyReq; // Declared outside try/catch so it's available for client abort handler
-
-        // CRITICAL FIX: Handle client abort/error before creating the proxy request.
-        // If the client aborts (e.g., closes browser tab), we must destroy the proxy request
-        // if it was created, to prevent EPIPE/write after end errors.
-        const cleanupAndDestroy = (reason) => {
-            if (proxyReq && !proxyReq.destroyed) {
-                proxyReq.destroy();
+        // Watch the static directory for changes. 
+        fsWatch.watch(STATIC_DIR, { encoding: 'utf8' }, (eventType, filename) => {
+            if (filename) {
+                console.log(`\n[Watcher] File change detected (${eventType}): ${filename}. Broadcasting reload signal.`);
+                broadcastReload(); // Broadcast the signal
             }
-            if (!res.headersSent) {
-                res.writeHead(504, { 'Content-Type': 'text/plain' });
-                res.end(`Proxy Request Aborted by Client: ${reason}`);
-            }
-        };
-
-        req.on('aborted', () => cleanupAndDestroy('Client Aborted'));
-        req.on('close', () => cleanupAndDestroy('Client Connection Closed'));
-        req.on('error', (err) => {
-            console.error(`Client Request Stream Error: ${err.message}`);
-            cleanupAndDestroy('Client Stream Error');
         });
+        console.log(`[Watcher] Watching static directory for file changes...`);
+    } catch (error) {
+        // Handle platform error if watching fails.
+        console.warn(`Warning: Could not set up file watcher:`, error.message);
+    }
+}
 
-        // CRITICAL HEADER ADJUSTMENTS for proxying:
-        // 1. Remove 'connection' header, which often causes issues with keep-alive across proxies.
-        delete req.headers['connection'];
-        // 2. Ensure 'Host' header is set correctly for the target server.
-        req.headers['host'] = effectiveTargetDomain;
+// --- Startup Check ---
+// Ensure the static directory exists before starting the server
+fs.mkdir(STATIC_DIR, { recursive: true })
+  .then(() => {
+      console.log(`Static directory created at: ${STATIC_DIR}`);
+      setupWatcher(); // Setup watcher conditionally
+  })
+  .catch(err => console.error('Warning: Could not create static directory:', err));
+
+/**
+ * Custom logger function
+ * @param {string} source - 'LOCAL' or 'PROXY'
+ * @param {number} status - HTTP status code
+ * @param {string} clientIp - Client IP address
+ * @param {string} serverAddr - Server IP address (or Domain for proxy)
+ * @param {string} url - Request URL
+ * @param {string} [message=''] - Optional extra message
+ */
+function logRequest(source, status, clientIp, serverAddr, url, message = '') {
+    // Log format: [SOURCE] STATUS | Client: CLIENT_IP | Server: SERVER_ADDR | URL: URL (Message)
+    const logMessage = `[${source}] ${status} | Client: ${clientIp} | Server: ${serverAddr} | URL: ${url} ${message}`;
+    
+    // Use coloring for better readability
+    const colorCode = 
+        status >= 500 ? '\x1b[31m' : // Red for 5xx
+        status >= 400 ? '\x1b[33m' : // Yellow for 4xx
+        status >= 200 ? '\x1b[32m' : // Green for 2xx
+        '\x1b[0m'; // Default
+    
+    console.log(`${colorCode}${logMessage}\x1b[0m`);
+}
 
 
-        const proxyOptions = {
-            host: effectiveTargetDomain,
-            port: targetPort,
-            path: req.url,
-            method: req.method,
-            headers: req.headers,
-        };
+// Middleware to handle all incoming requests
+app.use(async (req, res) => {
+    // Get client and server IP addresses
+    const clientIp = req.ip || req.connection.remoteAddress;
+    const localServerIp = req.socket.localAddress;
+    
+    // The original path requested by the client (used for local file lookup)
+    const originalRequestPath = req.path;
 
-        // Attempt to proxy the request
-        try {
-            proxyReq = targetProtocol.request(proxyOptions, (proxyRes) => {
-                // Remove problematic headers from the response before sending them to the client
-                delete proxyRes.headers['content-encoding'];
-                delete proxyRes.headers['content-length'];
-                delete proxyRes.headers['connection'];
+    // --- Subdomain Path Routing Logic ---
+    let targetSubdomain = DEFAULT_SUBDOMAIN;
+    let targetPathForProxy = originalRequestPath; // Default: use the full path
 
-                // Pipe the response back to the client
-                res.writeHead(proxyRes.statusCode, proxyRes.headers);
-                proxyRes.pipe(res, { end: true });
-                logRequest('PROXY', proxyRes.statusCode, clientIp, serverAddr, req.originalUrl, effectiveTargetDomain);
+    // Check for the pattern /_subdomain_/ at the start of the path
+    const subdomainMatch = originalRequestPath.match(/^\/_(.+?)_(\/.*|$)/i);
+    
+    if (subdomainMatch) {
+        const requestedPrefix = subdomainMatch[1].toLowerCase(); 
+        const remainingPath = subdomainMatch[2]; 
 
-                // Handle proxy response stream errors (good practice)
-                proxyRes.on('error', (e) => {
-                    console.error(`Proxy Response Stream Error: ${e.message}`);
-                    if (!res.headersSent) {
-                        res.writeHead(500, { 'Content-Type': 'text/plain' });
-                    }
-                    if (!res.writableEnded) {
-                         res.end('Proxy Response Stream Error');
-                    }
-                });
-            });
+        if (SUBDOMAIN_MAP[requestedPrefix]) {
+            targetSubdomain = SUBDOMAIN_MAP[requestedPrefix];
+            targetPathForProxy = remainingPath || '/'; // Use the path after the prefix
+        }
+    }
 
-            // Handle errors on the new request to the target server
-            proxyReq.on('error', (e) => {
-                try {
-                    console.error(`Proxy Error connecting to ${effectiveTargetDomain}: ${e.message}`);
-                    if (!res.headersSent) {
-                        res.writeHead(500, { 'Content-Type': 'text/plain' });
-                        res.end(`Proxy Error connecting to ${effectiveTargetDomain}: ${e.message}`);
-                    }
-                    logRequest('PROXY', 500, clientIp, serverAddr, req.originalUrl, `(Error: ${e.message})`);
-                } catch (err) {
-                    console.error(`Double error during proxy error handling: ${err.message}`);
+    const effectiveTargetDomain = `${targetSubdomain}.${ROOT_TARGET_DOMAIN}`;
+    // End Subdomain Logic
+    
+    // Clean the original request path for local file lookup
+    let staticFilePath = null;
+
+    if (originalRequestPath === '/') {
+        staticFilePath = path.join(STATIC_DIR, 'index.html');
+    } else {
+        let cleanPath = originalRequestPath.substring(1);
+        if (!path.extname(cleanPath) && cleanPath.indexOf('.') === -1) {
+            cleanPath += '.html';
+        }
+        staticFilePath = path.join(STATIC_DIR, cleanPath);
+    }
+
+    // 1. CHECK FOR LOCAL STATIC FILE
+    try {
+        await fs.access(staticFilePath, fs.constants.F_OK);
+        
+        const fileExt = path.extname(staticFilePath).toLowerCase();
+        
+        if (fileExt === '.html') {
+            let htmlContent = await fs.readFile(staticFilePath, 'utf8');
+
+            // --- Hot Reload Script Injection (Conditional) ---
+            if (IS_DEV_MODE) {
+                const reloadScript = `
+                    <script>
+                        const socket = new WebSocket('ws://' + window.location.host);
+                        socket.onmessage = (event) => {
+                            if (event.data === 'reload') {
+                                console.log('[HMR] File changed. Reloading page...');
+                                window.location.reload();
+                            }
+                        };
+                        socket.onclose = () => console.log('[HMR] Server disconnected.');
+                        socket.onerror = (e) => console.error('[HMR] WebSocket error:', e);
+                    </script>`;
+                if (htmlContent.includes('</body>')) {
+                    htmlContent = htmlContent.replace('</body>', `${reloadScript}</body>`);
+                } else {
+                    htmlContent += reloadScript;
+                }
+            }
+
+            res.writeHead(200, { 'Content-Type': 'text/html', 'Content-Length': Buffer.byteLength(htmlContent) });
+            res.end(htmlContent);
+            logRequest('LOCAL', 200, clientIp, localServerIp, req.originalUrl, `(File: ${path.basename(staticFilePath)})`);
+            return;
+
+        } else {
+            res.sendFile(staticFilePath, (err) => {
+                if (err) {
+                    res.status(500).send('Error serving static file.');
+                    logRequest('LOCAL', 500, clientIp, localServerIp, req.originalUrl, `(Error: ${err.code})`);
+                } else {
+                    logRequest('LOCAL', 200, clientIp, localServerIp, req.originalUrl, `(File: ${path.basename(staticFilePath)})`);
                 }
             });
+            return;
+        }
 
-            // Pipe request body if applicable
-            const methodsWithBody = ['POST', 'PUT', 'PATCH'];
-            if (methodsWithBody.includes(req.method.toUpperCase())) {
-                // CRITICAL FIX: Add error handling to the pipe operation
-                req.pipe(proxyReq, { end: true }).on('error', (err) => {
-                    // This catches errors during the piping process (e.g., EPIPE)
-                    console.error(`Piping error from client to proxy target: ${err.message}`);
-                    if (!proxyReq.destroyed) {
-                        proxyReq.destroy();
+    } catch (error) {
+        if (error.code !== 'ENOENT') {
+            console.error('FS Error during static file check:', error);
+        }
+
+        // 2. PROXY TO TARGET DOMAIN
+        const targetUrlPath = targetPathForProxy; 
+
+        const proxyHeaders = {
+            ...req.headers,
+            'Host': effectiveTargetDomain, 
+            'User-Agent': req.headers['user-agent'] || 'NodeProxy/1.0',
+        };
+        delete proxyHeaders['connection'];
+        delete proxyHeaders['keep-alive'];
+        delete proxyHeaders['accept-encoding']; 
+
+        const options = {
+            hostname: effectiveTargetDomain, 
+            port: 443, 
+            path: targetUrlPath,
+            method: req.method,
+            headers: proxyHeaders, 
+        };
+        
+        const serverAddr = effectiveTargetDomain; 
+
+        const proxyReq = https.request(options, (proxyRes) => {
+            
+            const headers = proxyRes.headers;
+            const status = proxyRes.statusCode;
+            
+            // 1. Remove problematic headers
+            delete headers['content-encoding']; 
+            delete headers['content-security-policy'];
+            delete headers['content-security-policy-report-only'];
+
+            const isHtml = headers['content-type'] && headers['content-type'].includes('text/html');
+
+            if (isHtml) {
+                let rawBody = '';
+                proxyRes.setEncoding('utf8'); 
+
+                proxyRes.on('data', (chunk) => {
+                    rawBody += chunk;
+                });
+
+                proxyRes.on('end', () => {
+                    
+                    // a. Remove the CSP meta tag from the HTML body
+                    let cleanedBody = rawBody.replace(
+                        /<meta[^>]*http-equiv=["']Content-Security-Policy["'][^>]*>/gi,
+                        ''
+                    );
+                    
+                    // b. --- URL Rewriting: Replace all known full domain URLs with their /_prefix_/ route ---
+                    for (const prefix in SUBDOMAIN_MAP) {
+                        const subdomain = SUBDOMAIN_MAP[prefix];
+                        const fullDomain = `${subdomain}.${ROOT_TARGET_DOMAIN}`;
+
+                        // REWRITE 1: Handle the full subdomain (e.g., https://store.apple.com/)
+                        // This regex matches protocol + full domain + trailing slash
+                        const domainRegex = new RegExp(`(https?:\\/\\/|\\/\\/)${fullDomain.replace(/\./g, '\\.')}\\/`, 'gi');
+                        const replacement = `/_${prefix}_/`;
+                        cleanedBody = cleanedBody.replace(domainRegex, replacement);
+
+                        // REWRITE 2: Handle cases where the path is just the subdomain (e.g., //store.apple.com) 
+                        // without a trailing slash, typically for assets. 
+                        const bareDomainRegex = new RegExp(`(https?:\\/\\/|\\/\\/)${fullDomain.replace(/\./g, '\\.')}`, 'gi');
+                        // Replacement: /_prefix_ (e.g., /_store_) - no trailing slash here, so it concatenates correctly.
+                        const bareReplacement = `/_${prefix}_`;
+                        cleanedBody = cleanedBody.replace(bareDomainRegex, bareReplacement);
                     }
-                    if (!res.headersSent) {
-                        res.writeHead(500, { 'Content-Type': 'text/plain' });
-                        res.end('Piping Request Body Failed');
-                    }
+                    
+                    // REWRITE 3: Handle the bare ROOT domain (e.g., http://apple.com) without a subdomain.
+                    // This often defaults to the www subdomain in the browser, but we must explicitly rewrite it.
+                    // This regex matches protocol + bare root domain + trailing slash (e.g., (https://|//)apple.com/)
+                    const rootDomainRegexWithSlash = new RegExp(`(https?:\\/\\/|\\/\\/)${ROOT_TARGET_DOMAIN.replace(/\./g, '\\.')}\\/`, 'gi');
+                    cleanedBody = cleanedBody.replace(rootDomainRegexWithSlash, `/_${DEFAULT_SUBDOMAIN}_/`);
+
+                    // REWRITE 4: Handle the bare ROOT domain without a trailing slash (e.g., //apple.com)
+                    const rootDomainRegexBare = new RegExp(`(https?:\\/\\/|\\/\\/)${ROOT_TARGET_DOMAIN.replace(/\./g, '\\.')}`, 'gi');
+                    cleanedBody = cleanedBody.replace(rootDomainRegexBare, `/_${DEFAULT_SUBDOMAIN}_`);
+
+                    // --------------------------------------------------------------------------
+
+                    // Set the response headers (cleaned) and write the modified body
+                    headers['content-length'] = Buffer.byteLength(cleanedBody);
+                    res.writeHead(status, headers);
+                    res.end(cleanedBody);
+                    logRequest('PROXY', status, clientIp, serverAddr, req.originalUrl);
                 });
             } else {
-                proxyReq.end();
+                // For non-HTML content, just forward headers and pipe data
+                res.writeHead(status, headers);
+                proxyRes.pipe(res, { end: true });
+                logRequest('PROXY', status, clientIp, serverAddr, req.originalUrl);
             }
-        } catch (e) {
-            console.error(`Proxy setup error for ${req.originalUrl}: ${e.message}`);
-            logRequest('PROXY', 500, clientIp, serverAddr, req.originalUrl, `(Error: ${e.message})`);
+        });
+
+        // Handle proxy request errors (e.g., connection issues)
+        proxyReq.on('error', (e) => {
+            console.error(`Problem with proxy request to ${effectiveTargetDomain}: ${e.message}`);
             if (!res.headersSent) {
-                res.writeHead(500, { 'Content-Type': 'text/plain' });
-                res.end(`Proxy Error connecting to ${effectiveTargetDomain}: ${e.message}`);
-            } else if (!res.writableEnded) {
-                res.end();
+                res.status(500).send(`Error connecting to ${effectiveTargetDomain}: ${e.message}`);
+                logRequest('PROXY', 500, clientIp, serverAddr, req.originalUrl, `(Error: ${e.message})`);
             }
+        });
+
+        // Pipe request body if applicable
+        const methodsWithBody = ['POST', 'PUT', 'PATCH'];
+        if (methodsWithBody.includes(req.method.toUpperCase())) {
+            req.pipe(proxyReq, { end: true });
+        } else {
+            proxyReq.end();
         }
     }
 });
-
 
 // Start the server
 const server = app.listen(PORT, () => {
@@ -238,19 +326,7 @@ const server = app.listen(PORT, () => {
             socket.on('close', () => {
                 sockets = sockets.filter(s => s !== socket);
             });
-            // New: Inject a tiny script on the first connect to enable hot-reloading
-            socket.send(`
-                (function() {
-                    const ws = new WebSocket('ws://' + window.location.host);
-                    ws.onmessage = (event) => {
-                        if (event.data === 'reload') {
-                            console.log('Hot-reload triggered by proxy watcher.');
-                            window.location.reload();
-                        }
-                    };
-                })();
-            `);
         });
-        console.log(`[WATCHER] WebSocket server started for hot-reloading.`);
+        console.log(`[HMR] WebSocket server listening on port ${PORT}.`);
     }
 });
