@@ -24,6 +24,8 @@ const SUBDOMAIN_MAP = {
     'imgs': 'imgs',
     'developer': 'developer',
     'builds': 'builds',
+    'cza': 'cza',
+    'model': 'model',
     // Add more subdomains here if needed (e.g., 'developer': 'developer')
 };
 // ---------------------
