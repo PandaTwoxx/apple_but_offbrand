@@ -14,7 +14,7 @@ const STATIC_DIR = path.join(__dirname, 'static');
 
 // --- Configuration ---
 const ROOT_TARGET_DOMAIN = 'geometry-lessons.github.io'; 
-const DEFAULT_SUBDOMAIN = 'www';
+const DEFAULT_SUBDOMAIN = '';
 
 // Define the subdomains to handle and their path prefix mapping (e.g., /_store_/ -> store.apple.com)
 const SUBDOMAIN_MAP = {
