@@ -131,6 +131,53 @@ async function retryWithBackoff(fn, maxRetries = 3, baseDelay = 1000) {
     }
 }
 
+/**
+ * Rewrite URLs in content to use proxy paths
+ * @param {string} content - The content to rewrite
+ * @param {string} rootDomain - The root domain (e.g., crazygames.com)
+ * @param {object} subdomainMap - Map of prefixes to subdomains
+ * @param {string} defaultSubdomain - Default subdomain for root domain
+ * @returns {string} - Rewritten content
+ */
+function rewriteUrlsInContent(content, rootDomain, subdomainMap, defaultSubdomain) {
+    let rewrittenContent = content;
+    
+    // REWRITE 1: Handle the full subdomain (e.g., https://store.crazygames.com/)
+    for (const prefix in subdomainMap) {
+        const subdomain = subdomainMap[prefix];
+        const fullDomain = `${subdomain}.${rootDomain}`;
+        
+        // This regex matches protocol + full domain + trailing slash
+        const domainRegex = new RegExp(`(https?:\\/\\/|\\/\\/)${fullDomain.replace(/\./g, '\\.')}\\/`, 'gi');
+        const replacement = `/_${prefix}_/`;
+        rewrittenContent = rewrittenContent.replace(domainRegex, replacement);
+        
+        // REWRITE 2: Handle cases where the path is just the subdomain without trailing slash
+        const bareDomainRegex = new RegExp(`(https?:\\/\\/|\\/\\/)${fullDomain.replace(/\./g, '\\.')}`, 'gi');
+        const bareReplacement = `/_${prefix}_`;
+        rewrittenContent = rewrittenContent.replace(bareDomainRegex, bareReplacement);
+    }
+    
+    // REWRITE 3: Handle the bare ROOT domain with trailing slash
+    const rootDomainRegexWithSlash = new RegExp(`(https?:\\/\\/|\\/\\/)${rootDomain.replace(/\./g, '\\.')}\\/`, 'gi');
+    rewrittenContent = rewrittenContent.replace(rootDomainRegexWithSlash, `/_${defaultSubdomain}_/`);
+    
+    // REWRITE 4: Handle the bare ROOT domain without trailing slash
+    const rootDomainRegexBare = new RegExp(`(https?:\\/\\/|\\/\\/)${rootDomain.replace(/\./g, '\\.')}`, 'gi');
+    rewrittenContent = rewrittenContent.replace(rootDomainRegexBare, `/_${defaultSubdomain}_`);
+    
+    return rewrittenContent;
+}
+
+
+// Handle CORS preflight requests
+app.options('*', (req, res) => {
+    res.header('Access-Control-Allow-Origin', '*');
+    res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+    res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
+    res.header('Access-Control-Allow-Credentials', 'true');
+    res.status(200).end();
+});
 
 // Middleware to handle all incoming requests
 app.use(async (req, res) => {
@@ -271,8 +318,19 @@ app.use(async (req, res) => {
             delete headers['content-encoding']; 
             delete headers['content-security-policy'];
             delete headers['content-security-policy-report-only'];
+            
+            // 2. Add CORS headers to allow cross-origin requests
+            headers['access-control-allow-origin'] = '*';
+            headers['access-control-allow-methods'] = 'GET, POST, PUT, DELETE, OPTIONS';
+            headers['access-control-allow-headers'] = 'Content-Type, Authorization, X-Requested-With';
+            headers['access-control-allow-credentials'] = 'true';
 
-            const isHtml = headers['content-type'] && headers['content-type'].includes('text/html');
+            const contentType = headers['content-type'] || '';
+            const isHtml = contentType.includes('text/html');
+            const isJavaScript = contentType.includes('application/javascript') || contentType.includes('text/javascript') || 
+                               contentType.includes('application/x-javascript') || req.path.endsWith('.js');
+            const isJson = contentType.includes('application/json') || contentType.includes('text/json');
+            const isCss = contentType.includes('text/css') || req.path.endsWith('.css');
 
             if (isHtml) {
                 let rawBody = '';
@@ -308,36 +366,8 @@ app.use(async (req, res) => {
                         ''
                     );
                     
-                    // b. --- URL Rewriting: Replace all known full domain URLs with their /_prefix_/ route ---
-                    for (const prefix in SUBDOMAIN_MAP) {
-                        const subdomain = SUBDOMAIN_MAP[prefix];
-                        const fullDomain = `${subdomain}.${ROOT_TARGET_DOMAIN}`;
-
-                        // REWRITE 1: Handle the full subdomain (e.g., https://store.apple.com/)
-                        // This regex matches protocol + full domain + trailing slash
-                        const domainRegex = new RegExp(`(https?:\\/\\/|\\/\\/)${fullDomain.replace(/\./g, '\\.')}\\/`, 'gi');
-                        const replacement = `/_${prefix}_/`;
-                        cleanedBody = cleanedBody.replace(domainRegex, replacement);
-
-                        // REWRITE 2: Handle cases where the path is just the subdomain (e.g., //store.apple.com) 
-                        // without a trailing slash, typically for assets. 
-                        const bareDomainRegex = new RegExp(`(https?:\\/\\/|\\/\\/)${fullDomain.replace(/\./g, '\\.')}`, 'gi');
-                        // Replacement: /_prefix_ (e.g., /_store_) - no trailing slash here, so it concatenates correctly.
-                        const bareReplacement = `/_${prefix}_`;
-                        cleanedBody = cleanedBody.replace(bareDomainRegex, bareReplacement);
-                    }
-                    
-                    // REWRITE 3: Handle the bare ROOT domain (e.g., http://apple.com) without a subdomain.
-                    // This often defaults to the www subdomain in the browser, but we must explicitly rewrite it.
-                    // This regex matches protocol + bare root domain + trailing slash (e.g., (https://|//)apple.com/)
-                    const rootDomainRegexWithSlash = new RegExp(`(https?:\\/\\/|\\/\\/)${ROOT_TARGET_DOMAIN.replace(/\./g, '\\.')}\\/`, 'gi');
-                    cleanedBody = cleanedBody.replace(rootDomainRegexWithSlash, `/_${DEFAULT_SUBDOMAIN}_/`);
-
-                    // REWRITE 4: Handle the bare ROOT domain without a trailing slash (e.g., //apple.com)
-                    const rootDomainRegexBare = new RegExp(`(https?:\\/\\/|\\/\\/)${ROOT_TARGET_DOMAIN.replace(/\./g, '\\.')}`, 'gi');
-                    cleanedBody = cleanedBody.replace(rootDomainRegexBare, `/_${DEFAULT_SUBDOMAIN}_`);
-
-                    // --------------------------------------------------------------------------
+                    // b. Rewrite URLs using the centralized function
+                    cleanedBody = rewriteUrlsInContent(cleanedBody, ROOT_TARGET_DOMAIN, SUBDOMAIN_MAP, DEFAULT_SUBDOMAIN);
 
                     // Set the response headers (cleaned) and write the modified body
                     headers['content-length'] = Buffer.byteLength(cleanedBody);
@@ -345,16 +375,42 @@ app.use(async (req, res) => {
                     res.end(cleanedBody);
                     logRequest('PROXY', status, clientIp, serverAddr, req.originalUrl);
                 });
+            } else if (isJavaScript || isJson || isCss) {
+                // For JavaScript, JSON, and CSS content that might contain URLs
+                let rawBody = '';
+                proxyRes.setEncoding('utf8');
+                
+                proxyRes.on('data', (chunk) => {
+                    rawBody += chunk;
+                });
+                
+                proxyRes.on('end', () => {
+                    // Rewrite URLs in JavaScript, JSON, and CSS content
+                    let rewrittenBody = rewriteUrlsInContent(rawBody, ROOT_TARGET_DOMAIN, SUBDOMAIN_MAP, DEFAULT_SUBDOMAIN);
+                    
+                    headers['content-length'] = Buffer.byteLength(rewrittenBody);
+                    res.writeHead(status, headers);
+                    res.end(rewrittenBody);
+                    logRequest('PROXY', status, clientIp, serverAddr, req.originalUrl);
+                });
+                
+                proxyRes.on('error', (err) => {
+                    console.error(`Error in ${contentType} response from ${effectiveTargetDomain}: ${err.message}`);
+                    if (!res.headersSent) {
+                        res.status(502).send('Bad Gateway: Error in upstream response');
+                        logRequest('PROXY', 502, clientIp, serverAddr, req.originalUrl, `(Response error: ${err.message})`);
+                    }
+                });
             } else {
-                // For non-HTML content, validate the response and forward
+                // For other content types (images, fonts, etc.), forward as-is
                 let responseStarted = false;
                 
                 proxyRes.on('data', (chunk) => {
                     if (!responseStarted) {
                         responseStarted = true;
-                        // For non-HTML, we'll be more lenient but still log suspicious responses
+                        // For non-text content, we'll be more lenient but still log suspicious responses
                         if (chunk.length > 0 && chunk[0] < 32 && chunk[0] !== 9 && chunk[0] !== 10 && chunk[0] !== 13) {
-                            console.warn(`Warning: Non-HTML response from ${effectiveTargetDomain} contains non-printable characters at start`);
+                            console.warn(`Warning: Non-text response from ${effectiveTargetDomain} contains non-printable characters at start`);
                         }
                         res.writeHead(status, headers);
                     }
@@ -370,7 +426,7 @@ app.use(async (req, res) => {
                 });
                 
                 proxyRes.on('error', (err) => {
-                    console.error(`Error in non-HTML response from ${effectiveTargetDomain}: ${err.message}`);
+                    console.error(`Error in non-text response from ${effectiveTargetDomain}: ${err.message}`);
                     if (!res.headersSent) {
                         res.status(502).send('Bad Gateway: Error in upstream response');
                         logRequest('PROXY', 502, clientIp, serverAddr, req.originalUrl, `(Response error: ${err.message})`);
