@@ -9,7 +9,7 @@ const https = require('https');
 const ws = require('ws'); // New: Import WebSocket library
 
 const app = express();
-const PORT = 3000;
+const PORT = 80;
 const STATIC_DIR = path.join(__dirname, 'static');
 
 // --- Configuration ---
