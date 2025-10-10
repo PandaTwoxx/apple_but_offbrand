@@ -142,29 +142,63 @@ async function retryWithBackoff(fn, maxRetries = 3, baseDelay = 1000) {
 function rewriteUrlsInContent(content, rootDomain, subdomainMap, defaultSubdomain) {
     let rewrittenContent = content;
     
-    // REWRITE 1: Handle the full subdomain (e.g., https://store.crazygames.com/)
+    // REWRITE 1: Handle the full subdomain with various protocols
     for (const prefix in subdomainMap) {
         const subdomain = subdomainMap[prefix];
         const fullDomain = `${subdomain}.${rootDomain}`;
+        const escapedDomain = fullDomain.replace(/\./g, '\\.');
         
-        // This regex matches protocol + full domain + trailing slash
-        const domainRegex = new RegExp(`(https?:\\/\\/|\\/\\/)${fullDomain.replace(/\./g, '\\.')}\\/`, 'gi');
-        const replacement = `/_${prefix}_/`;
-        rewrittenContent = rewrittenContent.replace(domainRegex, replacement);
+        // Pattern 1: https://domain.com/ or http://domain.com/
+        const httpsRegex = new RegExp(`https?:\\/\\/${escapedDomain}\\/`, 'gi');
+        rewrittenContent = rewrittenContent.replace(httpsRegex, `/_${prefix}_/`);
         
-        // REWRITE 2: Handle cases where the path is just the subdomain without trailing slash
-        const bareDomainRegex = new RegExp(`(https?:\\/\\/|\\/\\/)${fullDomain.replace(/\./g, '\\.')}`, 'gi');
-        const bareReplacement = `/_${prefix}_`;
-        rewrittenContent = rewrittenContent.replace(bareDomainRegex, bareReplacement);
+        // Pattern 2: //domain.com/ (protocol-relative URLs)
+        const protocolRelativeRegex = new RegExp(`\\/\\/${escapedDomain}\\/`, 'gi');
+        rewrittenContent = rewrittenContent.replace(protocolRelativeRegex, `/_${prefix}_/`);
+        
+        // Pattern 3: https://domain.com or http://domain.com (without trailing slash)
+        const httpsBareRegex = new RegExp(`https?:\\/\\/${escapedDomain}(?![\\/\\w])`, 'gi');
+        rewrittenContent = rewrittenContent.replace(httpsBareRegex, `/_${prefix}_`);
+        
+        // Pattern 4: //domain.com (protocol-relative without trailing slash)
+        const protocolRelativeBareRegex = new RegExp(`\\/\\/${escapedDomain}(?![\\/\\w])`, 'gi');
+        rewrittenContent = rewrittenContent.replace(protocolRelativeBareRegex, `/_${prefix}_`);
+        
+        // Pattern 5: domain.com/ (bare domain with trailing slash)
+        const bareDomainWithSlashRegex = new RegExp(`\\b${escapedDomain}\\/`, 'gi');
+        rewrittenContent = rewrittenContent.replace(bareDomainWithSlashRegex, `/_${prefix}_/`);
+        
+        // Pattern 6: domain.com (bare domain without trailing slash, but not part of another domain)
+        const bareDomainRegex = new RegExp(`\\b${escapedDomain}(?![\\/\\w])`, 'gi');
+        rewrittenContent = rewrittenContent.replace(bareDomainRegex, `/_${prefix}_`);
     }
     
-    // REWRITE 3: Handle the bare ROOT domain with trailing slash
-    const rootDomainRegexWithSlash = new RegExp(`(https?:\\/\\/|\\/\\/)${rootDomain.replace(/\./g, '\\.')}\\/`, 'gi');
-    rewrittenContent = rewrittenContent.replace(rootDomainRegexWithSlash, `/_${defaultSubdomain}_/`);
+    // REWRITE 2: Handle the bare ROOT domain
+    const escapedRootDomain = rootDomain.replace(/\./g, '\\.');
     
-    // REWRITE 4: Handle the bare ROOT domain without trailing slash
-    const rootDomainRegexBare = new RegExp(`(https?:\\/\\/|\\/\\/)${rootDomain.replace(/\./g, '\\.')}`, 'gi');
-    rewrittenContent = rewrittenContent.replace(rootDomainRegexBare, `/_${defaultSubdomain}_`);
+    // Pattern 1: https://crazygames.com/ or http://crazygames.com/
+    const rootHttpsRegex = new RegExp(`https?:\\/\\/${escapedRootDomain}\\/`, 'gi');
+    rewrittenContent = rewrittenContent.replace(rootHttpsRegex, `/_${defaultSubdomain}_/`);
+    
+    // Pattern 2: //crazygames.com/ (protocol-relative)
+    const rootProtocolRelativeRegex = new RegExp(`\\/\\/${escapedRootDomain}\\/`, 'gi');
+    rewrittenContent = rewrittenContent.replace(rootProtocolRelativeRegex, `/_${defaultSubdomain}_/`);
+    
+    // Pattern 3: https://crazygames.com or http://crazygames.com (without trailing slash)
+    const rootHttpsBareRegex = new RegExp(`https?:\\/\\/${escapedRootDomain}(?![\\/\\w])`, 'gi');
+    rewrittenContent = rewrittenContent.replace(rootHttpsBareRegex, `/_${defaultSubdomain}_`);
+    
+    // Pattern 4: //crazygames.com (protocol-relative without trailing slash)
+    const rootProtocolRelativeBareRegex = new RegExp(`\\/\\/${escapedRootDomain}(?![\\/\\w])`, 'gi');
+    rewrittenContent = rewrittenContent.replace(rootProtocolRelativeBareRegex, `/_${defaultSubdomain}_`);
+    
+    // Pattern 5: crazygames.com/ (bare domain with trailing slash)
+    const rootBareWithSlashRegex = new RegExp(`\\b${escapedRootDomain}\\/`, 'gi');
+    rewrittenContent = rewrittenContent.replace(rootBareWithSlashRegex, `/_${defaultSubdomain}_/`);
+    
+    // Pattern 6: crazygames.com (bare domain without trailing slash)
+    const rootBareRegex = new RegExp(`\\b${escapedRootDomain}(?![\\/\\w])`, 'gi');
+    rewrittenContent = rewrittenContent.replace(rootBareRegex, `/_${defaultSubdomain}_`);
     
     return rewrittenContent;
 }
@@ -325,6 +359,10 @@ app.use(async (req, res) => {
             headers['access-control-allow-methods'] = 'GET, POST, PUT, DELETE, OPTIONS';
             headers['access-control-allow-headers'] = 'Content-Type, Authorization, X-Requested-With';
             headers['access-control-allow-credentials'] = 'true';
+            
+            // 3. Add proxy headers for domain recognition
+            headers['x-proxy-host'] = req.get('host');
+            headers['x-original-host'] = effectiveTargetDomain;
 
             const contentType = headers['content-type'] || '';
             const isHtml = contentType.includes('text/html');
@@ -369,6 +407,76 @@ app.use(async (req, res) => {
                     
                     // b. Rewrite URLs using the centralized function
                     cleanedBody = rewriteUrlsInContent(cleanedBody, ROOT_TARGET_DOMAIN, SUBDOMAIN_MAP, DEFAULT_SUBDOMAIN);
+                    
+                    // c. Inject proxy helper script for domain recognition
+                    const proxyHelperScript = `
+                        <script>
+                            (function() {
+                                // Override window.location for proper domain recognition
+                                const originalLocation = window.location;
+                                const proxyHost = '${req.get('host')}';
+                                const originalHost = '${effectiveTargetDomain}';
+                                
+                                // Create a custom location object
+                                const proxyLocation = {
+                                    get host() { return proxyHost; },
+                                    get hostname() { return proxyHost.split(':')[0]; },
+                                    get protocol() { return 'http:'; },
+                                    get port() { return proxyHost.split(':')[1] || '3000'; },
+                                    get origin() { return 'http://' + proxyHost; },
+                                    get href() { return 'http://' + proxyHost + originalLocation.pathname + originalLocation.search + originalLocation.hash; },
+                                    get pathname() { return originalLocation.pathname; },
+                                    get search() { return originalLocation.search; },
+                                    get hash() { return originalLocation.hash; },
+                                    toString: function() { return this.href; }
+                                };
+                                
+                                // Override window.location properties
+                                Object.defineProperty(window, 'location', {
+                                    get: function() { return proxyLocation; },
+                                    configurable: true
+                                });
+                                
+                                // Override document.location
+                                Object.defineProperty(document, 'location', {
+                                    get: function() { return proxyLocation; },
+                                    configurable: true
+                                });
+                                
+                                // Override URL constructor to handle relative URLs properly
+                                const OriginalURL = window.URL;
+                                window.URL = function(url, base) {
+                                    if (base) {
+                                        // Rewrite base URLs
+                                        let rewrittenBase = base;
+                                        if (typeof rewrittenBase === 'string') {
+                                            rewrittenBase = rewrittenBase.replace(/https?:\\/\\/builds\\.${ROOT_TARGET_DOMAIN.replace(/\./g, '\\.')}/g, '/_builds_');
+                                            rewrittenBase = rewrittenBase.replace(/https?:\\/\\/www\\.${ROOT_TARGET_DOMAIN.replace(/\./g, '\\.')}/g, '/_www_');
+                                            rewrittenBase = rewrittenBase.replace(/https?:\\/\\/store\\.${ROOT_TARGET_DOMAIN.replace(/\./g, '\\.')}/g, '/_store_');
+                                            rewrittenBase = rewrittenBase.replace(/https?:\\/\\/support\\.${ROOT_TARGET_DOMAIN.replace(/\./g, '\\.')}/g, '/_support_');
+                                            rewrittenBase = rewrittenBase.replace(/https?:\\/\\/model\\.${ROOT_TARGET_DOMAIN.replace(/\./g, '\\.')}/g, '/_model_');
+                                        }
+                                        return new OriginalURL(url, rewrittenBase);
+                                    }
+                                    return new OriginalURL(url, 'http://' + proxyHost);
+                                };
+                                window.URL.prototype = OriginalURL.prototype;
+                                
+                                console.log('[Proxy Helper] Domain recognition overridden for:', proxyHost);
+                            })();
+                        </script>`;
+                    
+                    // Inject the script before closing head tag or at the beginning of body
+                    if (cleanedBody.includes('</head>')) {
+                        cleanedBody = cleanedBody.replace('</head>', proxyHelperScript + '</head>');
+                    } else if (cleanedBody.includes('<body')) {
+                        const bodyMatch = cleanedBody.match(/<body[^>]*>/);
+                        if (bodyMatch) {
+                            cleanedBody = cleanedBody.replace(bodyMatch[0], bodyMatch[0] + proxyHelperScript);
+                        }
+                    } else {
+                        cleanedBody = proxyHelperScript + cleanedBody;
+                    }
 
                     // Set the response headers (cleaned) and write the modified body
                     headers['content-length'] = Buffer.byteLength(cleanedBody);
