@@ -101,6 +101,36 @@ function logRequest(source, status, clientIp, serverAddr, url, message = '') {
     console.log(`${colorCode}${logMessage}\x1b[0m`);
 }
 
+/**
+ * Sleep function for retry delays
+ * @param {number} ms - Milliseconds to sleep
+ */
+function sleep(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+/**
+ * Retry logic with exponential backoff
+ * @param {Function} fn - Function to retry
+ * @param {number} maxRetries - Maximum number of retries
+ * @param {number} baseDelay - Base delay in milliseconds
+ */
+async function retryWithBackoff(fn, maxRetries = 3, baseDelay = 1000) {
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+        try {
+            return await fn();
+        } catch (error) {
+            if (attempt === maxRetries) {
+                throw error; // Last attempt failed
+            }
+            
+            const delay = baseDelay * Math.pow(2, attempt);
+            console.log(`Attempt ${attempt + 1} failed, retrying in ${delay}ms...`);
+            await sleep(delay);
+        }
+    }
+}
+
 
 // Middleware to handle all incoming requests
 app.use(async (req, res) => {
@@ -199,6 +229,9 @@ app.use(async (req, res) => {
         // 2. PROXY TO TARGET DOMAIN
         const targetUrlPath = targetPathForProxy; 
 
+        // Special handling for problematic subdomains
+        const isProblematicSubdomain = targetSubdomain === 'cza';
+        
         const proxyHeaders = {
             ...req.headers,
             'Host': effectiveTargetDomain, 
@@ -213,7 +246,8 @@ app.use(async (req, res) => {
             port: 443, 
             path: targetUrlPath,
             method: req.method,
-            headers: proxyHeaders, 
+            headers: proxyHeaders,
+            timeout: isProblematicSubdomain ? 5000 : 10000, // Shorter timeout for problematic subdomains
         };
         
         const serverAddr = effectiveTargetDomain; 
@@ -222,6 +256,16 @@ app.use(async (req, res) => {
             
             const headers = proxyRes.headers;
             const status = proxyRes.statusCode;
+            
+            // Validate that we received a proper HTTP response
+            if (!proxyRes.statusCode || !proxyRes.headers) {
+                console.error(`Invalid HTTP response from ${effectiveTargetDomain}: Missing status code or headers`);
+                if (!res.headersSent) {
+                    res.status(502).send('Bad Gateway: Invalid response from upstream server');
+                    logRequest('PROXY', 502, clientIp, serverAddr, req.originalUrl, '(Invalid HTTP response)');
+                }
+                return;
+            }
             
             // 1. Remove problematic headers
             delete headers['content-encoding']; 
@@ -232,9 +276,27 @@ app.use(async (req, res) => {
 
             if (isHtml) {
                 let rawBody = '';
+                let firstChunk = true;
                 proxyRes.setEncoding('utf8'); 
 
                 proxyRes.on('data', (chunk) => {
+                    // Validate first chunk to ensure it's HTTP-like content
+                    if (firstChunk) {
+                        firstChunk = false;
+                        // Check if the response starts with HTML or looks like HTTP content
+                        const trimmedChunk = chunk.trim();
+                        if (!trimmedChunk.startsWith('<') && 
+                            !trimmedChunk.toLowerCase().includes('html') && 
+                            !trimmedChunk.toLowerCase().includes('<!doctype')) {
+                            console.error(`Invalid HTML response from ${effectiveTargetDomain}: Response doesn't appear to be HTML`);
+                            if (!res.headersSent) {
+                                res.status(502).send('Bad Gateway: Invalid HTML response from upstream server');
+                                logRequest('PROXY', 502, clientIp, serverAddr, req.originalUrl, '(Invalid HTML response)');
+                            }
+                            proxyReq.destroy();
+                            return;
+                        }
+                    }
                     rawBody += chunk;
                 });
 
@@ -284,10 +346,36 @@ app.use(async (req, res) => {
                     logRequest('PROXY', status, clientIp, serverAddr, req.originalUrl);
                 });
             } else {
-                // For non-HTML content, just forward headers and pipe data
-                res.writeHead(status, headers);
-                proxyRes.pipe(res, { end: true });
-                logRequest('PROXY', status, clientIp, serverAddr, req.originalUrl);
+                // For non-HTML content, validate the response and forward
+                let responseStarted = false;
+                
+                proxyRes.on('data', (chunk) => {
+                    if (!responseStarted) {
+                        responseStarted = true;
+                        // For non-HTML, we'll be more lenient but still log suspicious responses
+                        if (chunk.length > 0 && chunk[0] < 32 && chunk[0] !== 9 && chunk[0] !== 10 && chunk[0] !== 13) {
+                            console.warn(`Warning: Non-HTML response from ${effectiveTargetDomain} contains non-printable characters at start`);
+                        }
+                        res.writeHead(status, headers);
+                    }
+                    res.write(chunk);
+                });
+                
+                proxyRes.on('end', () => {
+                    if (!responseStarted) {
+                        res.writeHead(status, headers);
+                    }
+                    res.end();
+                    logRequest('PROXY', status, clientIp, serverAddr, req.originalUrl);
+                });
+                
+                proxyRes.on('error', (err) => {
+                    console.error(`Error in non-HTML response from ${effectiveTargetDomain}: ${err.message}`);
+                    if (!res.headersSent) {
+                        res.status(502).send('Bad Gateway: Error in upstream response');
+                        logRequest('PROXY', 502, clientIp, serverAddr, req.originalUrl, `(Response error: ${err.message})`);
+                    }
+                });
             }
         });
 
@@ -295,9 +383,44 @@ app.use(async (req, res) => {
         proxyReq.on('error', (e) => {
             console.error(`Problem with proxy request to ${effectiveTargetDomain}: ${e.message}`);
             if (!res.headersSent) {
-                res.status(500).send(`Error connecting to ${effectiveTargetDomain}: ${e.message}`);
-                logRequest('PROXY', 500, clientIp, serverAddr, req.originalUrl, `(Error: ${e.message})`);
+                // Provide more specific error messages based on error type
+                let errorMessage = `Error connecting to ${effectiveTargetDomain}`;
+                let statusCode = 500;
+                
+                if (e.code === 'ENOTFOUND') {
+                    errorMessage = `Domain not found: ${effectiveTargetDomain}`;
+                    statusCode = 502;
+                } else if (e.code === 'ECONNREFUSED') {
+                    errorMessage = `Connection refused by ${effectiveTargetDomain}`;
+                    statusCode = 502;
+                } else if (e.code === 'ETIMEDOUT') {
+                    errorMessage = `Request timeout to ${effectiveTargetDomain}`;
+                    statusCode = 504;
+                } else if (e.message.includes('Parse Error')) {
+                    // Special handling for cza subdomain parsing errors
+                    if (isProblematicSubdomain) {
+                        console.log(`[FALLBACK] CZA subdomain returned parse error, serving empty response`);
+                        res.status(204).send(); // No Content
+                        logRequest('PROXY', 204, clientIp, serverAddr, req.originalUrl, '(Parse error - empty response)');
+                        return;
+                    }
+                    errorMessage = `Invalid response from ${effectiveTargetDomain}`;
+                    statusCode = 502;
+                }
+                
+                res.status(statusCode).send(errorMessage);
+                logRequest('PROXY', statusCode, clientIp, serverAddr, req.originalUrl, `(Error: ${e.message})`);
             }
+        });
+
+        // Handle timeout specifically
+        proxyReq.on('timeout', () => {
+            console.error(`Timeout for proxy request to ${effectiveTargetDomain}`);
+            if (!res.headersSent) {
+                res.status(504).send(`Gateway timeout: Request to ${effectiveTargetDomain} timed out`);
+                logRequest('PROXY', 504, clientIp, serverAddr, req.originalUrl, '(Timeout)');
+            }
+            proxyReq.destroy();
         });
 
         // Pipe request body if applicable
