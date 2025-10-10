@@ -19,6 +19,7 @@ const DEFAULT_SUBDOMAIN = 'geometry-lessons';
 // Define the subdomains to handle and their path prefix mapping (e.g., /_store_/ -> store.apple.com)
 const SUBDOMAIN_MAP = {
     'www': 'www',
+    'geometry-lessons': 'geometry-lessons',
     'store': 'store',
     'support': 'support',
     'imgs': 'imgs',
