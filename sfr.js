@@ -92,6 +92,20 @@ app.use(async (req, res) => {
     const clientIp = req.ip || req.connection.remoteAddress;
     const localServerIp = req.socket.localAddress;
 
+    // Special-case: Apple font helper endpoint returns HTML, which
+    // breaks strict MIME checking when treated as a stylesheet.
+    // Serve a tiny, valid CSS file instead to silence the warning.
+    if (req.path.startsWith('/wss/fonts')) {
+        const css = '/* SF Pro fonts disabled in local proxy; falling back to system fonts. */';
+        res.writeHead(200, {
+            'Content-Type': 'text/css',
+            'Content-Length': Buffer.byteLength(css),
+        });
+        res.end(css);
+        logRequest('LOCAL', 200, clientIp, localServerIp, req.originalUrl, '(Synthetic CSS for /wss/fonts)');
+        return;
+    }
+
     // Clean the request path for file lookup
     let requestPath = req.path;
     let staticFilePath = null;
@@ -228,8 +242,14 @@ app.use(async (req, res) => {
 
                 proxyRes.on('end', () => {
                     // Remove the CSP meta tag from the HTML body (case-insensitive regex)
-                    const cleanedBody = rawBody.replace(
+                    let cleanedBody = rawBody.replace(
                         /<meta[^>]*http-equiv=["']Content-Security-Policy["'][^>]*>/gi,
+                        ''
+                    );
+
+                    // Also strip problematic font stylesheet links that point to /wss/fonts
+                    cleanedBody = cleanedBody.replace(
+                        /<link[^>]+href=["']\/wss\/fonts\?families=[^"']*["'][^>]*>/gi,
                         ''
                     );
                     
